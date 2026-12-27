@@ -13,6 +13,7 @@ import os
 import shutil
 import time
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from bs4 import BeautifulSoup
 from PIL import Image
@@ -857,20 +858,38 @@ def get_eng_aliases(eng_name):
     return aliases
 
 
-def get_eng_name(eng_name):
-    """解析英文名称和形态"""
-    name = eng_name
-    
+def clean_wiki_text(text):
+    """清理残留的 MediaWiki 链接标记，如 [[|名称]] 或 [[]]"""
+    if not text:
+        return ""
+    text = re.sub(r'\[\[(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', str(text))
+    return text.strip()
+
+
+def get_eng_name(eng_name, char_id=None):
+    """解析英文名称和形态，确保返回合法的 JS 标识符键名"""
+    name = clean_wiki_text(eng_name)
+    form = None
+
     if "(" in name:
-        parts = name.split("(")
+        parts = name.split("(", 1)
         name = parts[0].strip()
-        form = parts[1][:-1].replace("-", "_")
-    else:
-        form = None
-    
-    name = name.upper().replace(" ", "_").replace("-", "_").replace("'", "")
-    
-    return name, form
+        form_part = parts[1]
+        if ")" in form_part:
+            form_part = form_part.rsplit(")", 1)[0]
+        form = form_part.strip().replace("-", "_") or None
+
+    key = name.upper().replace(" ", "_").replace("-", "_").replace("'", "")
+    key = re.sub(r'[^A-Z0-9_]', '_', key)
+    key = re.sub(r'_+', '_', key).strip('_')
+
+    if not key:
+        base_id = (char_id - 300000) if (char_id is not None and char_id >= 300000) else char_id
+        key = f"CHAR_{base_id}" if base_id is not None else "UNKNOWN"
+    elif key[0].isdigit():
+        key = f"CHAR_{key}"
+
+    return key, form
 
 
 def get_form_name(form):
@@ -940,9 +959,9 @@ def fetch_character_data_from_wiki():
         try:
             char_id = int(cells[1].get_text(strip=True))
             jap_link = cells[2].find('a')
-            jap_name = jap_link.get_text(strip=True) if jap_link else cells[2].get_text(strip=True)
+            jap_name = clean_wiki_text(jap_link.get_text(strip=True) if jap_link else cells[2].get_text(strip=True))
             eng_link = cells[3].find('a')
-            eng_name = eng_link.get_text(strip=True) if eng_link else cells[3].get_text(strip=True)
+            eng_name = clean_wiki_text(eng_link.get_text(strip=True) if eng_link else cells[3].get_text(strip=True))
             
             id_list.append({
                 'id': char_id,
@@ -1007,11 +1026,12 @@ def generate_meta():
         char_id = chara['id']
         
         if char_id in scene_ids:
-            name = chara['name']
-            eng_name, form = get_eng_name(chara['engName'])
+            name = clean_wiki_text(chara.get('name', ''))
+            raw_eng_name = clean_wiki_text(chara.get('engName', ''))
+            eng_name, form = get_eng_name(raw_eng_name, char_id=char_id)
             form_name = get_form_name(form)
-            aliases = get_aliases(chara['name'])
-            eng_alias = get_eng_aliases(chara['engName'])
+            aliases = get_aliases(name)
+            eng_alias = get_eng_aliases(raw_eng_name)
             
             if eng_name not in char_dict:
                 char_dict[eng_name] = {"base": {}}
@@ -1021,7 +1041,7 @@ def generate_meta():
                     char_dict[eng_name]["form"] = {}
                 char_dict[eng_name]["form"][form_name] = {
                     "name": {
-                        "eng": chara['engName'],
+                        "eng": raw_eng_name,
                         "engAlias": eng_alias,
                         "jap": name,
                         "japAlias": aliases,
@@ -1029,7 +1049,7 @@ def generate_meta():
                 }
             else:
                 char_dict[eng_name]["base"]["name"] = {
-                    "eng": chara['engName'],
+                    "eng": raw_eng_name,
                     "engAlias": eng_alias,
                     "jap": name,
                     "japAlias": aliases
@@ -1056,7 +1076,7 @@ def generate_meta():
     
     # 填充空的 base
     for char_name, char_info in char_dict.items():
-        if not char_info["base"]:
+        if not char_info["base"] and char_info.get("form"):
             base_key = list(char_info["form"].keys())[0]
             char_info["base"] = char_info["form"][base_key].copy()
             char_info["base"]["tags"] = []
@@ -1086,11 +1106,8 @@ def generate_meta():
             meta += f"var CHAR = {json.dumps(char_dict, ensure_ascii=False, indent=2)}\n\n"
             meta += f"var SCENE = {json.dumps(scene_dict, ensure_ascii=False, indent=2)}"
             
-            # 替换引用为变量
-            import re
-            meta = re.sub(r'"ARTIST\.(.*?)"', r'ARTIST.\1', meta)
-            meta = re.sub(r'"CV\.(.*?)"', r'CV.\1', meta)
-            meta = re.sub(r'"CHAR\.(.*?)"', r'CHAR.\1', meta)
+            # 替换引用为变量（仅匹配合法的 JS 标识符）
+            meta = re.sub(r'"(ARTIST|CV|CHAR)\.([A-Za-z_][A-Za-z0-9_]*)"', r'\1.\2', meta)
             
             f.write(meta)
         
