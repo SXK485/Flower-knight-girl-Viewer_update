@@ -21,6 +21,7 @@ FILE_MAP = {
 }
 HTML_NAME = "Flower knight girl Viewer.html"
 META_TAG = '<script src="data/scripts/data/meta.js"></script>'
+CN_NAMES_TAG = '<script src="data/scripts/data/cn-names.js"></script>'
 CN_SEARCH_TAG = '<script src="data/scripts/cn-search.js"></script>'
 
 
@@ -43,10 +44,13 @@ def patch_html(package: Path) -> None:
     if not html_path.is_file():
         fail(f"viewer HTML not found: {html_path}")
     text = html_path.read_text(encoding="utf-8")
+    if META_TAG not in text:
+        fail("meta.js script tag not found in viewer HTML")
+    if CN_NAMES_TAG not in text:
+        text = text.replace(META_TAG, META_TAG + "\n    " + CN_NAMES_TAG, 1)
     if CN_SEARCH_TAG not in text:
-        if META_TAG not in text:
-            fail("meta.js script tag not found in viewer HTML")
-        text = text.replace(META_TAG, META_TAG + "\n    " + CN_SEARCH_TAG, 1)
+        anchor = CN_NAMES_TAG if CN_NAMES_TAG in text else META_TAG
+        text = text.replace(anchor, anchor + "\n    " + CN_SEARCH_TAG, 1)
     # Keeps the series-search affordance visible in the character field.
     text = text.replace(
         'placeholder="中文 / 日本語 / English"',
